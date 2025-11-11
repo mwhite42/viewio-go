@@ -5,7 +5,10 @@
       "Bash(git commit:*)",
       "Bash(go build:*)",
       "Bash(go fmt:*)",
-      "Bash(go vet:*)"
+      "Bash(go vet:*)",
+      "Bash(using tools:nn[Tool Result 1]nTool Name: get_weathern)",
+      "Bash(Status: SUCCESSnData: Sunny, 72°FnnPlease provide a)",
+      "Bash(comprehensive answer... incorporating the tool results...\"\n\nThis should significantly improve RAG synthesis of tool results.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nEOF\n)\")"
     ],
     "deny": [],
     "ask": []

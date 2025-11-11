@@ -317,12 +317,15 @@ func FormatToolResults(results []*ToolResult) string {
 	var msg strings.Builder
 	msg.WriteString("Tool execution results:\n\n")
 
-	for _, result := range results {
-		msg.WriteString(fmt.Sprintf("Tool: %s\n", result.ToolName))
+	for i, result := range results {
+		msg.WriteString(fmt.Sprintf("[Tool Result %d]\n", i+1))
+		msg.WriteString(fmt.Sprintf("Tool Name: %s\n", result.ToolName))
 		if result.Error != "" {
-			msg.WriteString(fmt.Sprintf("Error: %s\n", result.Error))
+			msg.WriteString(fmt.Sprintf("Status: ERROR\n"))
+			msg.WriteString(fmt.Sprintf("Error Message: %s\n", result.Error))
 		} else {
-			msg.WriteString(fmt.Sprintf("Result: %s\n", result.Result))
+			msg.WriteString(fmt.Sprintf("Status: SUCCESS\n"))
+			msg.WriteString(fmt.Sprintf("Data: %s\n", result.Result))
 		}
 		msg.WriteString("\n")
 	}

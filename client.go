@@ -473,13 +473,29 @@ func (c *Client) ChatWithTools(ctx context.Context, messages []Message, registry
 			finalMessages = append(finalMessages, msg)
 		}
 
+		// Build a summary of tool results for clarity
+		var toolSummary strings.Builder
+		toolSummary.WriteString("IMPORTANT: I have gathered the following real-time information using tools:\n\n")
+
+		// Find all tool result messages in the conversation
+		for _, msg := range finalMessages {
+			if msg.Role == "user" && strings.Contains(msg.Content, "Tool execution results:") {
+				toolSummary.WriteString(msg.Content)
+				toolSummary.WriteString("\n")
+			}
+		}
+
+		toolSummary.WriteString("\nPlease provide a comprehensive answer to my original question, incorporating the tool results shown above. ")
+		toolSummary.WriteString("Make sure to use the specific data from the tool results in your answer.")
+
 		// Add instruction to provide final answer
 		finalMessages = append(finalMessages, Message{
 			Role:    "user",
-			Content: "Based on the tool results above, please provide a comprehensive answer to my original question.",
+			Content: toolSummary.String(),
 		})
 
 		if verbose {
+			fmt.Printf("[DEBUG] Final prompt to RAG assistant:\n%s\n", toolSummary.String())
 			fmt.Printf("[DEBUG] Sending %d messages to RAG assistant:\n", len(finalMessages))
 			for idx, msg := range finalMessages {
 				contentPreview := msg.Content
