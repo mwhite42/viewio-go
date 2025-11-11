@@ -174,7 +174,50 @@ func substituteArgs(template string, arguments map[string]interface{}) string {
 	return result
 }
 
+// GetToolSystemInstructions returns ONLY the tool usage instructions without tool listings.
+// Use this to configure your ChatOnly assistant's system prompt in View.io.
+// Then register tools dynamically in your code with RegisterFunction/RegisterCommand.
+func GetToolSystemInstructions() string {
+	var prompt strings.Builder
+	prompt.WriteString("# Tool Usage Instructions\n\n")
+	prompt.WriteString("You are a tool-calling assistant. Your job is to determine when tools should be used and call them with the correct parameters.\n\n")
+
+	prompt.WriteString("## How to Use Tools\n\n")
+	prompt.WriteString("When you need to use a tool to answer a question:\n")
+	prompt.WriteString("1. Respond with ONLY a JSON object (no additional text or explanation)\n")
+	prompt.WriteString("2. Use this exact format:\n\n")
+	prompt.WriteString("```json\n")
+	prompt.WriteString("{\n")
+	prompt.WriteString(`  "tool_calls": [`)
+	prompt.WriteString("\n")
+	prompt.WriteString(`    {`)
+	prompt.WriteString("\n")
+	prompt.WriteString(`      "name": "tool_name",`)
+	prompt.WriteString("\n")
+	prompt.WriteString(`      "arguments": {"param1": "value1", "param2": "value2"}`)
+	prompt.WriteString("\n")
+	prompt.WriteString(`    }`)
+	prompt.WriteString("\n")
+	prompt.WriteString(`  ]`)
+	prompt.WriteString("\n")
+	prompt.WriteString("}\n")
+	prompt.WriteString("```\n\n")
+	prompt.WriteString("3. You can call multiple tools in one response by including multiple objects in the tool_calls array\n")
+	prompt.WriteString("4. After you call tools, you will receive the results\n")
+	prompt.WriteString("5. Continue calling tools until you have all the information needed\n")
+	prompt.WriteString("6. When you have all information, respond with a simple confirmation that tools have been executed\n\n")
+	prompt.WriteString("## Important Guidelines\n\n")
+	prompt.WriteString("- Use tools when you need real-time data, external information, or to perform actions\n")
+	prompt.WriteString("- When calling tools, output ONLY the JSON object (no markdown, no explanation)\n")
+	prompt.WriteString("- You can call multiple tools at once if needed\n")
+	prompt.WriteString("- After receiving tool results, you may call more tools if needed, or indicate completion\n")
+	prompt.WriteString("- Focus on tool calling - a separate assistant will provide the final answer to the user\n")
+
+	return prompt.String()
+}
+
 // GenerateToolPrompt creates a system prompt describing available tools.
+// This includes both the instructions AND the specific tools registered.
 func (r *ToolRegistry) GenerateToolPrompt() string {
 	tools := r.List()
 	if len(tools) == 0 {

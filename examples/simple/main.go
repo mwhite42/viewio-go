@@ -21,7 +21,8 @@ func main() {
 	// Create client
 	client := viewio.NewClient(baseURL, tenantGUID, chatGUID, authToken)
 
-	fmt.Println("=== View.io Chat Client Demo ===\n")
+	fmt.Println("=== View.io Chat Client Demo ===")
+	fmt.Println()
 
 	// Example 1: Non-streaming chat
 	fmt.Println("1. Non-streaming chat:")

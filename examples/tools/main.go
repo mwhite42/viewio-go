@@ -20,7 +20,11 @@ func main() {
 	chatGUID := getEnv("VIEWIO_CHAT_GUID", "2a6ff20e-2de2-4d94-88b8-21e029c74f7c")
 	authToken := getEnv("VIEWIO_AUTH_TOKEN", "")
 
-	// Create client
+	// Optional: ChatOnly assistant for fast tool calling (recommended)
+	// This assistant should have NO vector database attached
+	toolCallingChatGUID := getEnv("VIEWIO_TOOL_CALLING_CHAT_GUID", "")
+
+	// Create client (this one has RAG for final answers)
 	client := viewio.NewClient(baseURL, tenantGUID, chatGUID, authToken)
 
 	// Create tool registry
@@ -141,7 +145,8 @@ func main() {
 			},
 			registry,
 			&viewio.ChatWithToolsOptions{
-				MaxIterations: 5,
+				MaxIterations:       5,
+				ToolCallingChatGUID: toolCallingChatGUID, // Use ChatOnly assistant for fast tool loop
 			},
 		)
 

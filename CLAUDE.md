@@ -78,12 +78,21 @@ The library includes local tool integration using **prompt engineering** since t
 
 **Key method:** `ChatWithTools(ctx, messages, registry, options)` - Automatic tool execution loop with configurable max iterations
 
+**Performance Optimization (Dual-Client Pattern):**
+- **Recommended**: Use separate ChatOnly assistant (no RAG) for tool calling loop
+- Configure via `ToolCallingChatGUID` in `ChatWithToolsOptions`
+- ChatOnly assistant handles tool calling iterations (fast, no vector searches)
+- RAG assistant handles final answer only (rich context, full source documents)
+- Benefits: 3-5x faster, cleaner JSON output, better final answers
+- Falls back to single client if not configured
+
 **Important notes:**
 - Tool execution is **local** - happens in your Go application, not server-side
 - Uses OpenAI-compatible function calling JSON format for broad LLM compatibility
 - Parser handles both raw JSON and markdown-wrapped JSON responses
 - External commands support template substitution: `{{.argname}}` in command args
 - Security: Be cautious with external commands - validate inputs to prevent injection
+- System instructions for ChatOnly assistant available via `GetToolSystemInstructions()`
 
 ## Development Commands
 

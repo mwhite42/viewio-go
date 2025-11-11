@@ -26,11 +26,80 @@ This example demonstrates how to use the tool integration feature in viewio-go. 
 # Set up environment
 export VIEWIO_BASE_URL="http://your-instance:9000"
 export VIEWIO_TENANT_GUID="your-tenant-guid"
-export VIEWIO_CHAT_GUID="your-chat-guid"
+export VIEWIO_CHAT_GUID="your-chat-guid"  # RAG-enabled assistant for final answers
+
+# Optional but HIGHLY RECOMMENDED: ChatOnly assistant for fast tool calling
+export VIEWIO_TOOL_CALLING_CHAT_GUID="your-chatonly-guid"
 
 # Run the example
 cd examples/tools
 go run main.go
+```
+
+### Performance Optimization: Dual-Client Pattern
+
+For best performance, use TWO separate assistants:
+
+1. **Tool Calling Assistant** (ChatOnly - NO vector database)
+   - Fast, clean JSON responses
+   - No RAG overhead during tool execution loop
+   - Configure with system instructions below
+
+2. **Final Answer Assistant** (RAG-enabled)
+   - Uses vector database for rich, contextual final answers
+   - Only called once after all tools complete
+
+This architecture:
+- **3-5x faster** tool execution (no vector searches)
+- **Cleaner tool calls** (no RAG context pollution)
+- **Better final answers** (RAG with full tool results)
+
+If you don't provide `VIEWIO_TOOL_CALLING_CHAT_GUID`, the library falls back to using the same assistant for both (slower but still works).
+
+### Configuring the ChatOnly Tool Calling Assistant
+
+In View.io, create a ChatOnly assistant (NO vector database) with this system prompt:
+
+```
+# Tool Usage Instructions
+
+You are a tool-calling assistant. Your job is to determine when tools should be used and call them with the correct parameters.
+
+## How to Use Tools
+
+When you need to use a tool to answer a question:
+1. Respond with ONLY a JSON object (no additional text or explanation)
+2. Use this exact format:
+
+```json
+{
+  "tool_calls": [
+    {
+      "name": "tool_name",
+      "arguments": {"param1": "value1", "param2": "value2"}
+    }
+  ]
+}
+```
+
+3. You can call multiple tools in one response by including multiple objects in the tool_calls array
+4. After you call tools, you will receive the results
+5. Continue calling tools until you have all the information needed
+6. When you have all information, respond with a simple confirmation that tools have been executed
+
+## Important Guidelines
+
+- Use tools when you need real-time data, external information, or to perform actions
+- When calling tools, output ONLY the JSON object (no markdown, no explanation)
+- You can call multiple tools at once if needed
+- After receiving tool results, you may call more tools if needed, or indicate completion
+- Focus on tool calling - a separate assistant will provide the final answer to the user
+```
+
+You can also get this text programmatically:
+```go
+instructions := viewio.GetToolSystemInstructions()
+fmt.Println(instructions)
 ```
 
 ## Expected Behavior

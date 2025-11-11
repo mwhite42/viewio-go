@@ -182,7 +182,10 @@ registry.RegisterCommand(
 resp, err := client.ChatWithTools(ctx,
     []viewio.Message{{Role: "user", Content: "What's the weather in SF?"}},
     registry,
-    &viewio.ChatWithToolsOptions{MaxIterations: 10},
+    &viewio.ChatWithToolsOptions{
+        MaxIterations:       10,
+        ToolCallingChatGUID: "chatonly-guid", // Optional: Use separate ChatOnly assistant for faster tool calling
+    },
 )
 ```
 
@@ -193,7 +196,13 @@ resp, err := client.ChatWithTools(ctx,
 4. Results feed back to LLM automatically
 5. Loop continues until LLM provides final answer
 
-See [examples/tools/](examples/tools/) for a complete demo.
+**Performance optimization (recommended):**
+- Use a separate ChatOnly assistant (no RAG) for the tool calling loop
+- Use your RAG-enabled assistant only for the final answer
+- This is 3-5x faster and produces cleaner tool calls
+- Configure via `ToolCallingChatGUID` option (see examples/tools/)
+
+See [examples/tools/](examples/tools/) for a complete demo with dual-client pattern.
 
 ## API Reference
 

@@ -257,7 +257,8 @@ func (c *Client) ChatStream(ctx context.Context, messages []Message, onToken fun
 
 // ChatWithToolsOptions configures tool-enabled chat behavior.
 type ChatWithToolsOptions struct {
-	MaxIterations int // Maximum tool execution loops (default: 10)
+	MaxIterations       int    // Maximum tool execution loops (default: 10)
+	ToolCallingChatGUID string // Optional: ChatOnly assistant GUID for tool calling loop (faster, no RAG overhead)
 }
 
 // ChatWithTools sends a chat request with tool support and automatically executes tools.
@@ -293,8 +294,20 @@ func (c *Client) ChatWithTools(ctx context.Context, messages []Message, registry
 
 	// Set defaults
 	maxIterations := 10
-	if opts != nil && opts.MaxIterations > 0 {
-		maxIterations = opts.MaxIterations
+	var toolCallingClient *Client
+	if opts != nil {
+		if opts.MaxIterations > 0 {
+			maxIterations = opts.MaxIterations
+		}
+		// Create separate client for tool calling if ChatOnly GUID provided
+		if opts.ToolCallingChatGUID != "" {
+			toolCallingClient = NewClient(c.baseURL, c.tenantGUID, opts.ToolCallingChatGUID, c.authToken)
+		}
+	}
+
+	// Use tool calling client if provided, otherwise use main client
+	if toolCallingClient == nil {
+		toolCallingClient = c
 	}
 
 	// Build system prompt with tool descriptions
@@ -325,10 +338,13 @@ func (c *Client) ChatWithTools(ctx context.Context, messages []Message, registry
 		messagesWithTools = append(messagesWithTools, messages...)
 	}
 
-	// Tool execution loop
+	// Track if we used tools
+	usedTools := false
+
+	// Tool execution loop (uses ChatOnly assistant if configured)
 	for i := 0; i < maxIterations; i++ {
-		// Call LLM
-		resp, err := c.Chat(ctx, messagesWithTools)
+		// Call LLM (using tool calling client - fast, no RAG)
+		resp, err := toolCallingClient.Chat(ctx, messagesWithTools)
 		if err != nil {
 			return nil, fmt.Errorf("chat request failed: %w", err)
 		}
@@ -339,10 +355,16 @@ func (c *Client) ChatWithTools(ctx context.Context, messages []Message, registry
 			return nil, fmt.Errorf("parsing tool calls: %w", err)
 		}
 
-		// If no tool calls, this is the final answer
+		// If no tool calls, break out of loop
 		if len(toolCalls) == 0 {
-			return resp, nil
+			// If we never used tools and using same client, return as-is
+			if !usedTools && toolCallingClient == c {
+				return resp, nil
+			}
+			break
 		}
+
+		usedTools = true
 
 		// Execute all tool calls
 		results := make([]*ToolResult, 0, len(toolCalls))
@@ -365,6 +387,28 @@ func (c *Client) ChatWithTools(ctx context.Context, messages []Message, registry
 		})
 
 		// Continue loop to let LLM process results
+	}
+
+	// If we used tools and have a separate RAG client, send everything to RAG for final answer
+	if usedTools && toolCallingClient != c {
+		// Remove tool system prompt for RAG final answer
+		finalMessages := make([]Message, 0, len(messagesWithTools))
+		for _, msg := range messagesWithTools {
+			if msg.Role == "system" && strings.Contains(msg.Content, "Tool Usage Instructions") {
+				// Skip or simplify tool instructions for final RAG call
+				continue
+			}
+			finalMessages = append(finalMessages, msg)
+		}
+
+		// Add instruction to provide final answer
+		finalMessages = append(finalMessages, Message{
+			Role:    "user",
+			Content: "Based on the tool results above, please provide a comprehensive answer to my original question.",
+		})
+
+		// Call RAG assistant for final answer with full context
+		return c.Chat(ctx, finalMessages)
 	}
 
 	return nil, fmt.Errorf("exceeded maximum tool execution iterations (%d)", maxIterations)
