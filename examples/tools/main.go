@@ -147,6 +147,7 @@ func main() {
 			&viewio.ChatWithToolsOptions{
 				MaxIterations:       5,
 				ToolCallingChatGUID: toolCallingChatGUID, // Use ChatOnly assistant for fast tool loop
+				Verbose:             true,                // Enable detailed logging
 			},
 		)
 

@@ -259,6 +259,7 @@ func (c *Client) ChatStream(ctx context.Context, messages []Message, onToken fun
 type ChatWithToolsOptions struct {
 	MaxIterations       int    // Maximum tool execution loops (default: 10)
 	ToolCallingChatGUID string // Optional: ChatOnly assistant GUID for tool calling loop (faster, no RAG overhead)
+	Verbose             bool   // Enable detailed logging of tool execution steps
 }
 
 // ChatWithTools sends a chat request with tool support and automatically executes tools.
@@ -294,20 +295,28 @@ func (c *Client) ChatWithTools(ctx context.Context, messages []Message, registry
 
 	// Set defaults
 	maxIterations := 10
+	verbose := false
 	var toolCallingClient *Client
 	if opts != nil {
 		if opts.MaxIterations > 0 {
 			maxIterations = opts.MaxIterations
 		}
+		verbose = opts.Verbose
 		// Create separate client for tool calling if ChatOnly GUID provided
 		if opts.ToolCallingChatGUID != "" {
 			toolCallingClient = NewClient(c.baseURL, c.tenantGUID, opts.ToolCallingChatGUID, c.authToken)
+			if verbose {
+				fmt.Printf("[DEBUG] Using separate ChatOnly assistant (GUID: %s) for tool calling\n", opts.ToolCallingChatGUID)
+			}
 		}
 	}
 
 	// Use tool calling client if provided, otherwise use main client
 	if toolCallingClient == nil {
 		toolCallingClient = c
+		if verbose {
+			fmt.Printf("[DEBUG] Using same client for tool calling and final answer\n")
+		}
 	}
 
 	// Build system prompt with tool descriptions
@@ -315,6 +324,10 @@ func (c *Client) ChatWithTools(ctx context.Context, messages []Message, registry
 	if toolPrompt == "" {
 		// No tools registered, just do regular chat
 		return c.Chat(ctx, messages)
+	}
+
+	if verbose {
+		fmt.Printf("[DEBUG] Registered %d tools\n", len(registry.List()))
 	}
 
 	// Prepend system message with tool instructions
@@ -329,6 +342,9 @@ func (c *Client) ChatWithTools(ctx context.Context, messages []Message, registry
 			Content: existingSystem + "\n\n" + toolPrompt,
 		})
 		messagesWithTools = append(messagesWithTools, messages[1:]...)
+		if verbose {
+			fmt.Printf("[DEBUG] Appended tool instructions to existing system message\n")
+		}
 	} else {
 		// Add new system message
 		messagesWithTools = append(messagesWithTools, Message{
@@ -336,6 +352,9 @@ func (c *Client) ChatWithTools(ctx context.Context, messages []Message, registry
 			Content: toolPrompt,
 		})
 		messagesWithTools = append(messagesWithTools, messages...)
+		if verbose {
+			fmt.Printf("[DEBUG] Created new system message with tool instructions\n")
+		}
 	}
 
 	// Track if we used tools
@@ -343,10 +362,19 @@ func (c *Client) ChatWithTools(ctx context.Context, messages []Message, registry
 
 	// Tool execution loop (uses ChatOnly assistant if configured)
 	for i := 0; i < maxIterations; i++ {
+		if verbose {
+			fmt.Printf("\n[DEBUG] === Tool Calling Iteration %d/%d ===\n", i+1, maxIterations)
+			fmt.Printf("[DEBUG] Sending %d messages to tool calling assistant\n", len(messagesWithTools))
+		}
+
 		// Call LLM (using tool calling client - fast, no RAG)
 		resp, err := toolCallingClient.Chat(ctx, messagesWithTools)
 		if err != nil {
 			return nil, fmt.Errorf("chat request failed: %w", err)
+		}
+
+		if verbose {
+			fmt.Printf("[DEBUG] LLM Response: %s\n", resp.Response)
 		}
 
 		// Try to parse tool calls from response
@@ -357,11 +385,21 @@ func (c *Client) ChatWithTools(ctx context.Context, messages []Message, registry
 
 		// If no tool calls, break out of loop
 		if len(toolCalls) == 0 {
+			if verbose {
+				fmt.Printf("[DEBUG] No tool calls detected. Iteration complete.\n")
+			}
 			// If we never used tools and using same client, return as-is
 			if !usedTools && toolCallingClient == c {
+				if verbose {
+					fmt.Printf("[DEBUG] No tools used, returning direct response\n")
+				}
 				return resp, nil
 			}
 			break
+		}
+
+		if verbose {
+			fmt.Printf("[DEBUG] Detected %d tool call(s)\n", len(toolCalls))
 		}
 
 		usedTools = true
@@ -369,7 +407,19 @@ func (c *Client) ChatWithTools(ctx context.Context, messages []Message, registry
 		// Execute all tool calls
 		results := make([]*ToolResult, 0, len(toolCalls))
 		for _, toolCall := range toolCalls {
+			if verbose {
+				fmt.Printf("[DEBUG] Executing tool: %s\n", toolCall.Name)
+				argsJSON, _ := json.Marshal(toolCall.Arguments)
+				fmt.Printf("[DEBUG]   Arguments: %s\n", string(argsJSON))
+			}
 			result := registry.Execute(ctx, &toolCall)
+			if verbose {
+				if result.Error != "" {
+					fmt.Printf("[DEBUG]   Result: ERROR - %s\n", result.Error)
+				} else {
+					fmt.Printf("[DEBUG]   Result: %s\n", result.Result)
+				}
+			}
 			results = append(results, result)
 		}
 
@@ -381,6 +431,9 @@ func (c *Client) ChatWithTools(ctx context.Context, messages []Message, registry
 
 		// Add tool results to history
 		toolResultsMsg := FormatToolResults(results)
+		if verbose {
+			fmt.Printf("[DEBUG] Tool results formatted, adding to conversation\n")
+		}
 		messagesWithTools = append(messagesWithTools, Message{
 			Role:    "user",
 			Content: toolResultsMsg,
@@ -391,11 +444,19 @@ func (c *Client) ChatWithTools(ctx context.Context, messages []Message, registry
 
 	// If we used tools and have a separate RAG client, send everything to RAG for final answer
 	if usedTools && toolCallingClient != c {
+		if verbose {
+			fmt.Printf("\n[DEBUG] === Switching to RAG Assistant for Final Answer ===\n")
+			fmt.Printf("[DEBUG] Tool calling complete. Sending %d messages to RAG assistant\n", len(messagesWithTools))
+		}
+
 		// Remove tool system prompt for RAG final answer
 		finalMessages := make([]Message, 0, len(messagesWithTools))
 		for _, msg := range messagesWithTools {
 			if msg.Role == "system" && strings.Contains(msg.Content, "Tool Usage Instructions") {
 				// Skip or simplify tool instructions for final RAG call
+				if verbose {
+					fmt.Printf("[DEBUG] Removing tool system instructions for RAG call\n")
+				}
 				continue
 			}
 			finalMessages = append(finalMessages, msg)
@@ -407,8 +468,20 @@ func (c *Client) ChatWithTools(ctx context.Context, messages []Message, registry
 			Content: "Based on the tool results above, please provide a comprehensive answer to my original question.",
 		})
 
+		if verbose {
+			fmt.Printf("[DEBUG] Calling RAG assistant for final answer\n")
+		}
+
 		// Call RAG assistant for final answer with full context
-		return c.Chat(ctx, finalMessages)
+		resp, err := c.Chat(ctx, finalMessages)
+		if verbose {
+			if err != nil {
+				fmt.Printf("[DEBUG] RAG call failed: %v\n", err)
+			} else {
+				fmt.Printf("[DEBUG] RAG final answer received (%d source documents)\n", len(resp.SourceDocuments))
+			}
+		}
+		return resp, err
 	}
 
 	return nil, fmt.Errorf("exceeded maximum tool execution iterations (%d)", maxIterations)
