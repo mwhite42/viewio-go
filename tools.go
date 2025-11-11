@@ -182,21 +182,25 @@ func (r *ToolRegistry) GenerateToolPrompt() string {
 	}
 
 	var prompt strings.Builder
-	prompt.WriteString("You have access to the following tools:\n\n")
+	prompt.WriteString("# Tool Usage Instructions\n\n")
+	prompt.WriteString("You have access to the following tools to help answer user questions:\n\n")
 
 	for _, tool := range tools {
-		prompt.WriteString(fmt.Sprintf("Tool: %s\n", tool.Name))
-		prompt.WriteString(fmt.Sprintf("Description: %s\n", tool.Description))
+		prompt.WriteString(fmt.Sprintf("## %s\n", tool.Name))
+		prompt.WriteString(fmt.Sprintf("%s\n\n", tool.Description))
 
 		// Format parameters
 		if tool.Parameters != nil {
 			paramsJSON, _ := json.MarshalIndent(tool.Parameters, "", "  ")
-			prompt.WriteString(fmt.Sprintf("Parameters: %s\n", string(paramsJSON)))
+			prompt.WriteString(fmt.Sprintf("Parameters:\n```json\n%s\n```\n\n", string(paramsJSON)))
 		}
-		prompt.WriteString("\n")
 	}
 
-	prompt.WriteString("To use a tool, respond with a JSON object in this format:\n")
+	prompt.WriteString("## How to Use Tools\n\n")
+	prompt.WriteString("When you need to use a tool to answer a question:\n")
+	prompt.WriteString("1. Respond with ONLY a JSON object (no additional text or explanation)\n")
+	prompt.WriteString("2. Use this exact format:\n\n")
+	prompt.WriteString("```json\n")
 	prompt.WriteString("{\n")
 	prompt.WriteString(`  "tool_calls": [`)
 	prompt.WriteString("\n")
@@ -204,14 +208,23 @@ func (r *ToolRegistry) GenerateToolPrompt() string {
 	prompt.WriteString("\n")
 	prompt.WriteString(`      "name": "tool_name",`)
 	prompt.WriteString("\n")
-	prompt.WriteString(`      "arguments": {"param1": "value1"}`)
+	prompt.WriteString(`      "arguments": {"param1": "value1", "param2": "value2"}`)
 	prompt.WriteString("\n")
 	prompt.WriteString(`    }`)
 	prompt.WriteString("\n")
 	prompt.WriteString(`  ]`)
 	prompt.WriteString("\n")
-	prompt.WriteString("}\n\n")
-	prompt.WriteString("If you don't need to use any tools, respond normally with your answer.")
+	prompt.WriteString("}\n")
+	prompt.WriteString("```\n\n")
+	prompt.WriteString("3. You can call multiple tools in one response by including multiple objects in the tool_calls array\n")
+	prompt.WriteString("4. After you call tools, you will receive the results\n")
+	prompt.WriteString("5. Use the tool results to provide a final, natural language answer to the user\n\n")
+	prompt.WriteString("## Important Guidelines\n\n")
+	prompt.WriteString("- Use tools when you need real-time data, external information, or to perform actions\n")
+	prompt.WriteString("- When calling tools, output ONLY the JSON object (no markdown, no explanation)\n")
+	prompt.WriteString("- After receiving tool results, provide a clear, helpful answer based on those results\n")
+	prompt.WriteString("- If you can answer without tools (e.g., general knowledge questions), respond directly\n")
+	prompt.WriteString("- Choose the most appropriate tool(s) for the task\n")
 
 	return prompt.String()
 }
