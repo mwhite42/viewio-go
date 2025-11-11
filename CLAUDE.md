@@ -6,16 +6,18 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Overview
 
-viewio-go is a Go client library for the View.io Assistant API with RAG (Retrieval Augmented Generation) support. It provides both streaming and non-streaming chat capabilities and includes a command-line tool. The library has zero external dependencies (standard library only).
+viewio-go is a Go client library for the View.io Assistant API with RAG (Retrieval Augmented Generation) and tool integration support. It provides streaming and non-streaming chat capabilities, local tool execution via prompt engineering, and includes a command-line tool. The library has zero external dependencies (standard library only).
 
 ## Project Structure
 
 ```
 viewio-go/
-├── client.go              # Main client implementation with Chat() and ChatStream()
+├── client.go              # Main client implementation with Chat(), ChatStream(), ChatWithTools()
 ├── types.go               # Type definitions for Config, ChatResponse, SourceDocument
+├── tools.go               # Tool integration: ToolRegistry, tool execution, prompt generation
 ├── cmd/viewio-chat/       # Command-line tool for single-question queries
-└── examples/simple/       # Full demo showing all library features
+├── examples/simple/       # Full demo showing all library features
+└── examples/tools/        # Tool integration demo with Go functions and external commands
 ```
 
 ## Core Architecture
@@ -53,6 +55,35 @@ Note: The `/Assistant/` path uses capital 'A' - this is correct and matches the 
 - **StreamStats**: Streaming metadata including inference timing, token count, tokens/sec, reranking info
 - **SourceDocument**: RAG retrieved document with content, source, similarity score, metadata
 - **Config**: Assistant configuration (RAG settings, LLM provider, embeddings, reranking)
+- **Tool**: Function/command definition with name, description, and JSON Schema parameters
+- **ToolCall**: LLM's request to execute a tool with arguments
+- **ToolResult**: Result of tool execution (success or error)
+- **ToolRegistry**: Manager for registered tools
+
+### Tool Integration
+
+The library includes local tool integration using **prompt engineering** since the View.io API doesn't natively support function calling:
+
+**How it works:**
+1. Tools (Go functions or external commands) are registered in a `ToolRegistry`
+2. System prompt is automatically generated describing available tools and JSON call format
+3. LLM responses are parsed for tool call JSON structures
+4. Detected tool calls are executed locally
+5. Results are fed back to the LLM in the conversation
+6. Loop continues automatically until LLM provides final answer
+
+**Tool Types:**
+- **Go functions**: `ToolFunction` - Native Go functions with context and args
+- **External commands**: `ToolCommand` - Shell commands with argument substitution (`{{.param}}`)
+
+**Key method:** `ChatWithTools(ctx, messages, registry, options)` - Automatic tool execution loop with configurable max iterations
+
+**Important notes:**
+- Tool execution is **local** - happens in your Go application, not server-side
+- Uses OpenAI-compatible function calling JSON format for broad LLM compatibility
+- Parser handles both raw JSON and markdown-wrapped JSON responses
+- External commands support template substitution: `{{.argname}}` in command args
+- Security: Be cautious with external commands - validate inputs to prevent injection
 
 ## Development Commands
 
@@ -88,8 +119,11 @@ export VIEWIO_CHAT_GUID="your-chat-guid"
 # Test CLI
 ./viewio-chat "What is 2+2?"
 
-# Run full demo
+# Run basic demo
 cd examples/simple && go run main.go
+
+# Run tool integration demo
+cd examples/tools && go run main.go
 ```
 
 ### Working with Go Modules
@@ -141,6 +175,62 @@ The SSE parser in `ChatStream()` handles three data types:
 - Public chats: Pass empty string as authToken
 - Private chats: Pass token which gets set as `x-token` header
 
+### Tool Usage Patterns
+
+**Registering a Go function tool:**
+```go
+registry := viewio.NewToolRegistry()
+registry.RegisterFunction("get_weather", "Get weather for a city",
+    map[string]interface{}{
+        "type": "object",
+        "properties": map[string]interface{}{
+            "city": map[string]interface{}{"type": "string"},
+        },
+        "required": []string{"city"},
+    },
+    func(ctx context.Context, args map[string]interface{}) (string, error) {
+        city := args["city"].(string)
+        // Call weather API or perform logic
+        return "Sunny, 72°F", nil
+    },
+)
+```
+
+**Registering an external command:**
+```go
+registry.RegisterCommand("list_files", "List files in a directory",
+    map[string]interface{}{
+        "type": "object",
+        "properties": map[string]interface{}{
+            "directory": map[string]interface{}{"type": "string"},
+        },
+    },
+    "ls",
+    []string{"-la", "{{.directory}}"}, // {{.directory}} gets substituted
+)
+```
+
+**Using ChatWithTools:**
+```go
+resp, err := client.ChatWithTools(ctx,
+    []viewio.Message{{Role: "user", Content: "What's the weather in SF?"}},
+    registry,
+    &viewio.ChatWithToolsOptions{MaxIterations: 10},
+)
+```
+
+**Expected LLM response format:**
+```json
+{
+  "tool_calls": [
+    {
+      "name": "get_weather",
+      "arguments": {"city": "San Francisco"}
+    }
+  ]
+}
+```
+
 ## CLI Tool (cmd/viewio-chat)
 
 Single-purpose tool for one-off questions:
@@ -162,6 +252,12 @@ Single-purpose tool for one-off questions:
 When adding features:
 1. New API calls should follow the existing pattern in `client.go`
 2. New types should go in `types.go` with proper JSON tags
-3. Update examples if adding significant functionality
-4. Maintain zero external dependencies unless absolutely necessary
-5. All HTTP calls must support context cancellation
+3. Tool-related code goes in `tools.go` (registry, execution, parsing)
+4. Update examples if adding significant functionality
+5. Maintain zero external dependencies unless absolutely necessary
+6. All HTTP calls must support context cancellation
+7. For tool integration changes:
+   - Keep prompt engineering format compatible with major LLM providers
+   - Test parsing with both raw JSON and markdown-wrapped responses
+   - Validate external command argument substitution for security
+   - Consider iteration limits to prevent infinite loops

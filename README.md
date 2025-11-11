@@ -8,6 +8,8 @@ A Go client library for [View.io](https://view.io) Assistant API with RAG (Retri
 - ✅ Streaming and non-streaming chat
 - ✅ RAG support with source documents
 - ✅ Multi-turn conversation support
+- ✅ **Tool integration** with automatic execution loop
+- ✅ Go functions and external commands as tools
 - ✅ Command-line tool included
 - ✅ Zero dependencies (just standard library)
 
@@ -136,6 +138,63 @@ for _, doc := range resp.SourceDocuments {
 }
 ```
 
+### Tool Integration (NEW!)
+
+Enable LLMs to call Go functions or external commands using prompt engineering:
+
+```go
+// Create a tool registry
+registry := viewio.NewToolRegistry()
+
+// Register a Go function as a tool
+registry.RegisterFunction(
+    "get_weather",
+    "Get the current weather for a city",
+    map[string]interface{}{
+        "type": "object",
+        "properties": map[string]interface{}{
+            "city": map[string]interface{}{"type": "string"},
+        },
+        "required": []string{"city"},
+    },
+    func(ctx context.Context, args map[string]interface{}) (string, error) {
+        city := args["city"].(string)
+        // Call weather API...
+        return "Sunny, 72°F", nil
+    },
+)
+
+// Register an external command as a tool
+registry.RegisterCommand(
+    "list_files",
+    "List files in a directory",
+    map[string]interface{}{
+        "type": "object",
+        "properties": map[string]interface{}{
+            "directory": map[string]interface{}{"type": "string"},
+        },
+    },
+    "ls",
+    []string{"-la", "{{.directory}}"}, // Argument substitution
+)
+
+// Use ChatWithTools for automatic tool execution
+resp, err := client.ChatWithTools(ctx,
+    []viewio.Message{{Role: "user", Content: "What's the weather in SF?"}},
+    registry,
+    &viewio.ChatWithToolsOptions{MaxIterations: 10},
+)
+```
+
+**How it works:**
+1. Tools are described in a system prompt with JSON Schema
+2. LLM responds with tool calls in JSON format
+3. Tools execute locally (Go functions or shell commands)
+4. Results feed back to LLM automatically
+5. Loop continues until LLM provides final answer
+
+See [examples/tools/](examples/tools/) for a complete demo.
+
 ## API Reference
 
 ### Types
@@ -175,6 +234,28 @@ type StreamStats struct {
         Reranked         bool
     }
 }
+
+// Tool integration types
+type Tool struct {
+    Name        string
+    Description string
+    Parameters  map[string]interface{} // JSON Schema
+    Function    ToolFunction           // Go function
+    Command     *ToolCommand           // External command
+}
+
+type ToolCall struct {
+    ID        string
+    Name      string
+    Arguments map[string]interface{}
+}
+
+type ToolResult struct {
+    ToolCallID string
+    ToolName   string
+    Result     string
+    Error      string
+}
 ```
 
 ### Client Methods
@@ -192,6 +273,36 @@ func (c *Client) ChatStream(
     messages []Message,
     onToken func(string),
     onStats func(StreamStats),
+) error
+
+// Chat with automatic tool execution (NEW!)
+func (c *Client) ChatWithTools(
+    ctx context.Context,
+    messages []Message,
+    registry *ToolRegistry,
+    opts *ChatWithToolsOptions,
+) (*ChatResponse, error)
+```
+
+### Tool Registry Methods
+
+```go
+// Create new tool registry
+func NewToolRegistry() *ToolRegistry
+
+// Register a Go function as a tool
+func (r *ToolRegistry) RegisterFunction(
+    name, description string,
+    parameters map[string]interface{},
+    fn ToolFunction,
+) error
+
+// Register an external command as a tool
+func (r *ToolRegistry) RegisterCommand(
+    name, description string,
+    parameters map[string]interface{},
+    command string,
+    args []string,
 ) error
 ```
 
@@ -219,12 +330,18 @@ viewio-chat "What is 2+2?" 2>/dev/null
 
 Complete examples are in the [`examples/`](examples/) directory:
 
-- [`examples/simple/`](examples/simple/) - Full demonstration of all features
+- [`examples/simple/`](examples/simple/) - Basic chat features (streaming, multi-turn, RAG)
+- [`examples/tools/`](examples/tools/) - Tool integration with Go functions and external commands
 
 To run:
 
 ```bash
+# Basic example
 cd examples/simple
+go run main.go
+
+# Tool integration example
+cd examples/tools
 go run main.go
 ```
 

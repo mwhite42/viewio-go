@@ -254,3 +254,118 @@ func (c *Client) ChatStream(ctx context.Context, messages []Message, onToken fun
 
 	return nil
 }
+
+// ChatWithToolsOptions configures tool-enabled chat behavior.
+type ChatWithToolsOptions struct {
+	MaxIterations int // Maximum tool execution loops (default: 10)
+}
+
+// ChatWithTools sends a chat request with tool support and automatically executes tools.
+// The LLM is prompted with available tools and responses are parsed for tool calls.
+// When tool calls are detected, they are executed and results fed back to the LLM.
+// This continues in a loop until the LLM provides a final answer.
+//
+// Example:
+//
+//	registry := viewio.NewToolRegistry()
+//	registry.RegisterFunction("get_weather", "Get weather for a city",
+//	    map[string]interface{}{
+//	        "type": "object",
+//	        "properties": map[string]interface{}{
+//	            "city": map[string]interface{}{"type": "string"},
+//	        },
+//	        "required": []string{"city"},
+//	    },
+//	    func(ctx context.Context, args map[string]interface{}) (string, error) {
+//	        return "Sunny, 72°F", nil
+//	    },
+//	)
+//
+//	resp, err := client.ChatWithTools(ctx,
+//	    []viewio.Message{{Role: "user", Content: "What's the weather in SF?"}},
+//	    registry,
+//	    nil,
+//	)
+func (c *Client) ChatWithTools(ctx context.Context, messages []Message, registry *ToolRegistry, opts *ChatWithToolsOptions) (*ChatResponse, error) {
+	if registry == nil {
+		return nil, fmt.Errorf("tool registry cannot be nil")
+	}
+
+	// Set defaults
+	maxIterations := 10
+	if opts != nil && opts.MaxIterations > 0 {
+		maxIterations = opts.MaxIterations
+	}
+
+	// Build system prompt with tool descriptions
+	toolPrompt := registry.GenerateToolPrompt()
+	if toolPrompt == "" {
+		// No tools registered, just do regular chat
+		return c.Chat(ctx, messages)
+	}
+
+	// Prepend system message with tool instructions
+	messagesWithTools := make([]Message, 0, len(messages)+1)
+
+	// Check if first message is already a system message
+	if len(messages) > 0 && messages[0].Role == "system" {
+		// Append to existing system message
+		existingSystem := messages[0].Content
+		messagesWithTools = append(messagesWithTools, Message{
+			Role:    "system",
+			Content: existingSystem + "\n\n" + toolPrompt,
+		})
+		messagesWithTools = append(messagesWithTools, messages[1:]...)
+	} else {
+		// Add new system message
+		messagesWithTools = append(messagesWithTools, Message{
+			Role:    "system",
+			Content: toolPrompt,
+		})
+		messagesWithTools = append(messagesWithTools, messages...)
+	}
+
+	// Tool execution loop
+	for i := 0; i < maxIterations; i++ {
+		// Call LLM
+		resp, err := c.Chat(ctx, messagesWithTools)
+		if err != nil {
+			return nil, fmt.Errorf("chat request failed: %w", err)
+		}
+
+		// Try to parse tool calls from response
+		toolCalls, err := ParseToolCalls(resp.Response)
+		if err != nil {
+			return nil, fmt.Errorf("parsing tool calls: %w", err)
+		}
+
+		// If no tool calls, this is the final answer
+		if len(toolCalls) == 0 {
+			return resp, nil
+		}
+
+		// Execute all tool calls
+		results := make([]*ToolResult, 0, len(toolCalls))
+		for _, toolCall := range toolCalls {
+			result := registry.Execute(ctx, &toolCall)
+			results = append(results, result)
+		}
+
+		// Add assistant's tool call to history
+		messagesWithTools = append(messagesWithTools, Message{
+			Role:    "assistant",
+			Content: resp.Response,
+		})
+
+		// Add tool results to history
+		toolResultsMsg := FormatToolResults(results)
+		messagesWithTools = append(messagesWithTools, Message{
+			Role:    "user",
+			Content: toolResultsMsg,
+		})
+
+		// Continue loop to let LLM process results
+	}
+
+	return nil, fmt.Errorf("exceeded maximum tool execution iterations (%d)", maxIterations)
+}
