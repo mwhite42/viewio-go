@@ -328,6 +328,10 @@ func (c *Client) ChatWithTools(ctx context.Context, messages []Message, registry
 
 	if verbose {
 		fmt.Printf("[DEBUG] Registered %d tools\n", len(registry.List()))
+		fmt.Printf("[DEBUG] System prompt preview (first 500 chars):\n%s\n", toolPrompt[:min(len(toolPrompt), 500)])
+		if len(toolPrompt) > 500 {
+			fmt.Printf("[DEBUG] ... (total length: %d characters)\n", len(toolPrompt))
+		}
 	}
 
 	// Prepend system message with tool instructions
@@ -364,7 +368,14 @@ func (c *Client) ChatWithTools(ctx context.Context, messages []Message, registry
 	for i := 0; i < maxIterations; i++ {
 		if verbose {
 			fmt.Printf("\n[DEBUG] === Tool Calling Iteration %d/%d ===\n", i+1, maxIterations)
-			fmt.Printf("[DEBUG] Sending %d messages to tool calling assistant\n", len(messagesWithTools))
+			fmt.Printf("[DEBUG] Sending %d messages to tool calling assistant:\n", len(messagesWithTools))
+			for idx, msg := range messagesWithTools {
+				contentPreview := msg.Content
+				if len(contentPreview) > 200 {
+					contentPreview = contentPreview[:200] + "..."
+				}
+				fmt.Printf("[DEBUG]   Message %d [%s]: %s\n", idx+1, msg.Role, contentPreview)
+			}
 		}
 
 		// Call LLM (using tool calling client - fast, no RAG)
@@ -446,7 +457,7 @@ func (c *Client) ChatWithTools(ctx context.Context, messages []Message, registry
 	if usedTools && toolCallingClient != c {
 		if verbose {
 			fmt.Printf("\n[DEBUG] === Switching to RAG Assistant for Final Answer ===\n")
-			fmt.Printf("[DEBUG] Tool calling complete. Sending %d messages to RAG assistant\n", len(messagesWithTools))
+			fmt.Printf("[DEBUG] Tool calling complete. Building final message set...\n")
 		}
 
 		// Remove tool system prompt for RAG final answer
@@ -469,7 +480,14 @@ func (c *Client) ChatWithTools(ctx context.Context, messages []Message, registry
 		})
 
 		if verbose {
-			fmt.Printf("[DEBUG] Calling RAG assistant for final answer\n")
+			fmt.Printf("[DEBUG] Sending %d messages to RAG assistant:\n", len(finalMessages))
+			for idx, msg := range finalMessages {
+				contentPreview := msg.Content
+				if len(contentPreview) > 200 {
+					contentPreview = contentPreview[:200] + "..."
+				}
+				fmt.Printf("[DEBUG]   Message %d [%s]: %s\n", idx+1, msg.Role, contentPreview)
+			}
 		}
 
 		// Call RAG assistant for final answer with full context
