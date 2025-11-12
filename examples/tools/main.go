@@ -139,6 +139,9 @@ func main() {
 		fmt.Printf("--- Query %d ---\n", i+1)
 		fmt.Printf("User: %s\n\n", query)
 
+		// Get verbose settings from environment (for debugging)
+		verboseFull := os.Getenv("VIEWIO_VERBOSE_FULL") == "true"
+
 		resp, err := client.ChatWithTools(ctx,
 			[]viewio.Message{
 				{Role: "user", Content: query},
@@ -147,7 +150,9 @@ func main() {
 			&viewio.ChatWithToolsOptions{
 				MaxIterations:       5,
 				ToolCallingChatGUID: toolCallingChatGUID, // Use ChatOnly assistant for fast tool loop
+				SimplifyHistory:     false,               // Set true to send only question+results to RAG (cleaner)
 				Verbose:             true,                // Enable detailed logging
+				VerboseFull:         verboseFull,         // Set VIEWIO_VERBOSE_FULL=true to see complete messages
 			},
 		)
 

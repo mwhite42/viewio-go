@@ -260,6 +260,8 @@ type ChatWithToolsOptions struct {
 	MaxIterations       int    // Maximum tool execution loops (default: 10)
 	ToolCallingChatGUID string // Optional: ChatOnly assistant GUID for tool calling loop (faster, no RAG overhead)
 	Verbose             bool   // Enable detailed logging of tool execution steps
+	VerboseFull         bool   // If true, show complete messages without truncation (implies Verbose=true)
+	SimplifyHistory     bool   // If true, send only original question + tool results to RAG (cleaner context)
 }
 
 // ChatWithTools sends a chat request with tool support and automatically executes tools.
@@ -296,12 +298,16 @@ func (c *Client) ChatWithTools(ctx context.Context, messages []Message, registry
 	// Set defaults
 	maxIterations := 10
 	verbose := false
+	verboseFull := false
+	simplifyHistory := false
 	var toolCallingClient *Client
 	if opts != nil {
 		if opts.MaxIterations > 0 {
 			maxIterations = opts.MaxIterations
 		}
-		verbose = opts.Verbose
+		verbose = opts.Verbose || opts.VerboseFull // VerboseFull implies Verbose
+		verboseFull = opts.VerboseFull
+		simplifyHistory = opts.SimplifyHistory
 		// Create separate client for tool calling if ChatOnly GUID provided
 		if opts.ToolCallingChatGUID != "" {
 			toolCallingClient = NewClient(c.baseURL, c.tenantGUID, opts.ToolCallingChatGUID, c.authToken)
@@ -317,6 +323,18 @@ func (c *Client) ChatWithTools(ctx context.Context, messages []Message, registry
 		if verbose {
 			fmt.Printf("[DEBUG] Using same client for tool calling and final answer\n")
 		}
+	}
+
+	// Extract original user question for later use with RAG
+	var originalQuestion string
+	for _, msg := range messages {
+		if msg.Role == "user" {
+			originalQuestion = msg.Content
+			break
+		}
+	}
+	if verbose && originalQuestion != "" {
+		fmt.Printf("[DEBUG] Original user question: %s\n", originalQuestion)
 	}
 
 	// Build system prompt with tool descriptions
@@ -371,10 +389,21 @@ func (c *Client) ChatWithTools(ctx context.Context, messages []Message, registry
 			fmt.Printf("[DEBUG] Sending %d messages to tool calling assistant:\n", len(messagesWithTools))
 			for idx, msg := range messagesWithTools {
 				contentPreview := msg.Content
-				if len(contentPreview) > 200 {
+				if !verboseFull && len(contentPreview) > 200 {
 					contentPreview = contentPreview[:200] + "..."
 				}
 				fmt.Printf("[DEBUG]   Message %d [%s]: %s\n", idx+1, msg.Role, contentPreview)
+			}
+
+			// Show full API request when VerboseFull is enabled
+			if verboseFull {
+				fmt.Printf("\n[DEBUG] === Full API Request to Tool Calling Assistant ===\n")
+				requestJSON, _ := json.MarshalIndent(ChatRequest{
+					Messages: messagesWithTools,
+					Stream:   false,
+				}, "", "  ")
+				fmt.Printf("%s\n", string(requestJSON))
+				fmt.Printf("[DEBUG] ================================================\n\n")
 			}
 		}
 
@@ -386,6 +415,14 @@ func (c *Client) ChatWithTools(ctx context.Context, messages []Message, registry
 
 		if verbose {
 			fmt.Printf("[DEBUG] LLM Response: %s\n", resp.Response)
+
+			// Show full API response when VerboseFull is enabled
+			if verboseFull {
+				fmt.Printf("\n[DEBUG] === Full API Response from Tool Calling Assistant ===\n")
+				responseJSON, _ := json.MarshalIndent(resp, "", "  ")
+				fmt.Printf("%s\n", string(responseJSON))
+				fmt.Printf("[DEBUG] =================================================\n\n")
+			}
 		}
 
 		// Try to parse tool calls from response
@@ -460,49 +497,99 @@ func (c *Client) ChatWithTools(ctx context.Context, messages []Message, registry
 			fmt.Printf("[DEBUG] Tool calling complete. Building final message set...\n")
 		}
 
-		// Remove tool system prompt for RAG final answer
-		finalMessages := make([]Message, 0, len(messagesWithTools))
-		for _, msg := range messagesWithTools {
-			if msg.Role == "system" && strings.Contains(msg.Content, "Tool Usage Instructions") {
-				// Skip or simplify tool instructions for final RAG call
-				if verbose {
-					fmt.Printf("[DEBUG] Removing tool system instructions for RAG call\n")
+		var finalMessages []Message
+
+		if simplifyHistory {
+			// Simplified mode: Send only original question + tool results summary
+			if verbose {
+				fmt.Printf("[DEBUG] Using simplified history mode (original question + tool results only)\n")
+			}
+
+			// Collect all tool results
+			var allToolResults strings.Builder
+			for _, msg := range messagesWithTools {
+				if msg.Role == "user" && strings.Contains(msg.Content, "Tool execution results:") {
+					allToolResults.WriteString(msg.Content)
+					allToolResults.WriteString("\n")
 				}
-				continue
 			}
-			finalMessages = append(finalMessages, msg)
+
+			// Build clean conversation: original question + context about tool results
+			finalMessages = []Message{
+				{
+					Role:    "user",
+					Content: originalQuestion,
+				},
+				{
+					Role: "user",
+					Content: fmt.Sprintf("To answer your question, I gathered the following real-time information:\n\n%s\n"+
+						"Please provide a comprehensive answer incorporating this data.", allToolResults.String()),
+				},
+			}
+		} else {
+			// Full history mode: Include all messages but remove tool system prompt
+			finalMessages = make([]Message, 0, len(messagesWithTools))
+			for _, msg := range messagesWithTools {
+				if msg.Role == "system" && strings.Contains(msg.Content, "Tool Usage Instructions") {
+					// Skip tool instructions for final RAG call
+					if verbose {
+						fmt.Printf("[DEBUG] Removing tool system instructions for RAG call\n")
+					}
+					continue
+				}
+				finalMessages = append(finalMessages, msg)
+			}
 		}
 
-		// Build a summary of tool results for clarity
-		var toolSummary strings.Builder
-		toolSummary.WriteString("IMPORTANT: I have gathered the following real-time information using tools:\n\n")
+		// Build a clear final prompt that explicitly includes the original question
+		var finalPrompt strings.Builder
+		finalPrompt.WriteString("I have gathered real-time information using tools to answer this question:\n\n")
+		finalPrompt.WriteString(fmt.Sprintf("**Question:** %s\n\n", originalQuestion))
+		finalPrompt.WriteString("**Tool Results:**\n")
 
-		// Find all tool result messages in the conversation
-		for _, msg := range finalMessages {
+		// Find and include tool results
+		foundResults := false
+		for _, msg := range messagesWithTools {
 			if msg.Role == "user" && strings.Contains(msg.Content, "Tool execution results:") {
-				toolSummary.WriteString(msg.Content)
-				toolSummary.WriteString("\n")
+				finalPrompt.WriteString(msg.Content)
+				finalPrompt.WriteString("\n")
+				foundResults = true
 			}
 		}
 
-		toolSummary.WriteString("\nPlease provide a comprehensive answer to my original question, incorporating the tool results shown above. ")
-		toolSummary.WriteString("Make sure to use the specific data from the tool results in your answer.")
+		if !foundResults && verbose {
+			fmt.Printf("[DEBUG] Warning: No tool results found in conversation history\n")
+		}
 
-		// Add instruction to provide final answer
+		finalPrompt.WriteString("\nPlease provide a comprehensive answer to the question above, incorporating the specific data from the tool results. ")
+		finalPrompt.WriteString("Use the exact values provided by the tools in your response.")
+
+		// Add final prompt
 		finalMessages = append(finalMessages, Message{
 			Role:    "user",
-			Content: toolSummary.String(),
+			Content: finalPrompt.String(),
 		})
 
 		if verbose {
-			fmt.Printf("[DEBUG] Final prompt to RAG assistant:\n%s\n", toolSummary.String())
+			fmt.Printf("[DEBUG] Final prompt to RAG assistant:\n%s\n", finalPrompt.String())
 			fmt.Printf("[DEBUG] Sending %d messages to RAG assistant:\n", len(finalMessages))
 			for idx, msg := range finalMessages {
 				contentPreview := msg.Content
-				if len(contentPreview) > 200 {
+				if !verboseFull && len(contentPreview) > 200 {
 					contentPreview = contentPreview[:200] + "..."
 				}
 				fmt.Printf("[DEBUG]   Message %d [%s]: %s\n", idx+1, msg.Role, contentPreview)
+			}
+
+			// Show full API request when VerboseFull is enabled
+			if verboseFull {
+				fmt.Printf("\n[DEBUG] === Full API Request to RAG Assistant ===\n")
+				requestJSON, _ := json.MarshalIndent(ChatRequest{
+					Messages: finalMessages,
+					Stream:   false,
+				}, "", "  ")
+				fmt.Printf("%s\n", string(requestJSON))
+				fmt.Printf("[DEBUG] ===================================\n\n")
 			}
 		}
 
@@ -513,6 +600,14 @@ func (c *Client) ChatWithTools(ctx context.Context, messages []Message, registry
 				fmt.Printf("[DEBUG] RAG call failed: %v\n", err)
 			} else {
 				fmt.Printf("[DEBUG] RAG final answer received (%d source documents)\n", len(resp.SourceDocuments))
+
+				// Show full API response when VerboseFull is enabled
+				if verboseFull {
+					fmt.Printf("\n[DEBUG] === Full API Response from RAG Assistant ===\n")
+					responseJSON, _ := json.MarshalIndent(resp, "", "  ")
+					fmt.Printf("%s\n", string(responseJSON))
+					fmt.Printf("[DEBUG] =========================================\n\n")
+				}
 			}
 		}
 		return resp, err

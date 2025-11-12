@@ -86,6 +86,17 @@ The library includes local tool integration using **prompt engineering** since t
 - Benefits: 3-5x faster, cleaner JSON output, better final answers
 - Falls back to single client if not configured
 
+**Context Handoff Improvements:**
+- Original user question is explicitly included in final RAG prompt to prevent context loss
+- Final prompt format: "**Question:** <original question> **Tool Results:** <data>"
+- `SimplifyHistory` option: Send only original question + tool results to RAG (cleaner, less token usage)
+- Default mode: Send full conversation history with tool instructions removed
+
+**Debugging Options:**
+- `Verbose: true` - Shows iteration steps, tool executions, and message summaries (200 char limit)
+- `VerboseFull: true` - Shows complete messages without truncation + full JSON API requests/responses
+- In examples: Set `VIEWIO_VERBOSE_FULL=true` environment variable to enable full logging
+
 **Important notes:**
 - Tool execution is **local** - happens in your Go application, not server-side
 - Uses OpenAI-compatible function calling JSON format for broad LLM compatibility
@@ -224,7 +235,13 @@ registry.RegisterCommand("list_files", "List files in a directory",
 resp, err := client.ChatWithTools(ctx,
     []viewio.Message{{Role: "user", Content: "What's the weather in SF?"}},
     registry,
-    &viewio.ChatWithToolsOptions{MaxIterations: 10},
+    &viewio.ChatWithToolsOptions{
+        MaxIterations:       10,
+        ToolCallingChatGUID: "chatonly-guid-here",  // Optional: separate ChatOnly assistant
+        SimplifyHistory:     false,                  // Optional: send only question + results to RAG
+        Verbose:             true,                   // Optional: detailed logging (truncated)
+        VerboseFull:         false,                  // Optional: show complete messages & API payloads
+    },
 )
 ```
 
